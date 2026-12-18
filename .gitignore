@@ -181,5 +181,6 @@ pyrightconfig.json
 frontend/node_modules
 frontend/package-lock.json
 frontend/.next
-chat_history.db
+backend/chat_history.db
 *.tsbuildinfo
+eval_runs

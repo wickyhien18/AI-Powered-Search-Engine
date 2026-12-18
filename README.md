@@ -71,7 +71,7 @@ The interface uses a "newsroom wire" theme: a sidebar with example questions and
 | Orchestration        | LangChain (`langchain-core` messages, `langchain-groq`)                        |
 | Rate limiting        | Upstash Redis (`redis-py`, one Lua script)                                     |
 | Conversation storage | SQLite                                                                         |
-| Tests / CI           | Offline test suite with fakes (`fakeredis`), GitHub Actions                    |
+| Tests                | Offline test suite with fakes (`fakeredis`)                                    |
 | Deployment           | Render (backend), Vercel (frontend), Upstash (Redis)                           |
 | v1 only              | Qdrant Cloud, FastEmbed (`BAAI/bge-small-en-v1.5` dense, `Qdrant/bm25` sparse) |
 
@@ -97,7 +97,7 @@ If no source survives the filter, the API answers "no relevant sources" without 
 
 ## System Requirements
 
-- Python 3.12 (the version tested in CI)
+- Python >= 3.10
 - Node.js >= 18
 - No GPU required: the LLM runs on Groq's hosted infrastructure
 - External services (all have free tiers): Tavily, Groq, Upstash Redis (optional locally)
@@ -112,7 +112,7 @@ cd AI-Powered-Search-Engine
 # 2. Backend: Python virtual environment
 python -m venv venv
 source venv/bin/activate
-pip install -r requirements-dev.txt   # runtime + test dependencies
+pip install -r backend/requirements.txt
 
 # 3. Frontend
 cd frontend
@@ -122,7 +122,7 @@ cd ..
 
 ## Configuration
 
-Create a `.env` file in the project root (see `.env.example`):
+Create a `.env` file in the project root (see `env.example`):
 
 ```env
 TAVILY_API_KEY=your-tavily-api-key
@@ -192,33 +192,38 @@ Errors: `429` `{code: "rate_limited", limit, retry_after, message}` with a `Retr
 
 ```
 .
-├── main.py                 # FastAPI app: /ask, /search, /conversations; rewriter and answer prompts
-├── search.py               # Tavily adapter: normalisation, reference-line stripping, score filter
-├── rate_limit.py           # Redis rate limiter (Lua script) and client-IP logic
-├── config.py               # Centralized settings, loaded from .env
-├── db.py                   # SQLite persistence layer (conversations/messages)
-├── test_backend.py         # Offline test suite (fake Tavily, Groq and Redis)
-├── requirements.txt        # Runtime dependencies
-├── requirements-dev.txt    # + test dependencies
-├── probe_scores.py         # One-off measurement of the Tavily score scale
-├── .env.example
-├── .github/workflows/tests.yml   # CI: runs the offline tests
+├── backend/
+│   ├── main.py             # FastAPI app: /ask, /search, /conversations; rewriter and answer prompts
+│   ├── search.py           # Tavily adapter: normalisation, reference-line stripping, score filter
+│   ├── rate_limit.py       # Redis rate limiter (Lua script) and client-IP logic
+│   ├── config.py           # Centralized settings, loaded from .env
+│   ├── db.py               # SQLite persistence layer (conversations/messages)
+│   ├── test_backend.py     # Offline test suite (fake Tavily, Groq and Redis)
+│   ├── requirements.txt    # Dependencies
+│   ├── __init__.py
+│   │
+│   │   # v1 (BBC pipeline)
+│   ├── ingest.py           # CSV -> chunk -> embed -> Qdrant
+│   ├── evaluate.py         # Golden-set evaluation (Recall@k, MRR, Precision@k)
+│   ├── label_helper.py     # Manual ground-truth labeling tool
+│   └── data/
+│       ├── tfidf_dataset.csv
+│       └── sample_for_labeling.py
 ├── frontend/
 │   ├── app/
 │   │   ├── page.tsx        # Chat UI: sources, clickable citations, error banner
 │   │   ├── layout.tsx
-│   │   └── globals.css
+│   │   ├── globals.css
+│   │   └── icon.png
 │   ├── utils/
 │   │   ├── api.ts          # askQuestion + error handling per status code
 │   │   └── citations.ts    # [n] to link conversion, URL safety helpers
 │   ├── config/env.ts
-│   └── package.json
-└── (v1, BBC pipeline)
-    ├── setup.py            # Kaggle dataset download
-    ├── ingest.py           # CSV -> chunk -> embed -> Qdrant
-    ├── evaluate.py         # Golden-set evaluation (Recall@k, MRR, Precision@k)
-    ├── label_helper.py     # Manual ground-truth labeling tool
-    └── data/               # BBC News CSV (not committed)
+│   ├── package.json
+│   └── tsconfig.json
+├── env.example
+├── LICENSE
+└── README.md
 ```
 
 ## Data & Evaluation
@@ -251,9 +256,9 @@ python test_backend.py    # offline test suite: no API keys, no credits
 python evaluate.py        # v1 retrieval evaluation (needs Qdrant and the extra v1 packages below)
 ```
 
-The offline suite fakes Tavily, Groq and Redis (`fakeredis`, which runs the real Lua script), and covers query rewriting, source numbering, persistence, error handling, CORS, the Tavily adapter (score filter, reference-line stripping), and the rate limiter (per-minute window, global cap, rejected requests costing no quota, client-IP parsing, fail-closed behaviour). It runs on every push and pull request through GitHub Actions.
+The offline suite fakes Tavily, Groq and Redis (`fakeredis`, which runs the real Lua script), and covers query rewriting, source numbering, persistence, error handling, CORS, the Tavily adapter (score filter, reference-line stripping), and the rate limiter (per-minute window, global cap, rejected requests costing no quota, client-IP parsing, fail-closed behaviour).
 
-The v1 scripts (`setup.py`, `ingest.py`, `evaluate.py`, `label_helper.py`) need packages that are not in `requirements.txt`: `langchain-community`, `langchain-qdrant`, `langchain-text-splitters`, `langchain-ollama`, `qdrant-client`, `fastembed`, `pandas` and `kaggle`.
+The v1 scripts (`backend/ingest.py`, `backend/evaluate.py`, `backend/label_helper.py`) need packages that are not in `backend/requirements.txt`: `langchain-community`, `langchain-qdrant`, `langchain-text-splitters`, `langchain-ollama`, `qdrant-client`, `fastembed` and `pandas`.
 
 ## Deployment
 
