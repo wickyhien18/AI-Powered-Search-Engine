@@ -34,7 +34,13 @@ import main
 from fastapi.testclient import TestClient
 from search import WebSearchError
 
-client = TestClient(main.app)
+# Every conversation belongs to an anonymous owner id sent in X-Owner-Id.
+# `client` is visitor A; the existing tests use it unchanged.
+OWNER_A = "11111111-1111-4111-8111-111111111111"
+OWNER_B = "22222222-2222-4222-8222-222222222222"
+client = TestClient(main.app, headers={"X-Owner-Id": OWNER_A})
+other_client = TestClient(main.app, headers={"X-Owner-Id": OWNER_B})  # visitor B
+anonymous_client = TestClient(main.app)  # sends no owner header
 
 FAKE_SOURCES = [
     {"title": "Title One", "url": "https://example.com/1", "snippet": "First excerpt [...] more.", "score": 0.9},
@@ -483,6 +489,99 @@ def test_redis_down_fails_closed_by_default_and_open_when_configured():
     finally:
         rate_limit.limiter, rate_limit.RATE_LIMIT_FAIL_OPEN = original_limiter, original_open
 
+
+def test_missing_or_malformed_owner_header_is_rejected_before_any_search():
+    reset()
+    bad_headers = [None, "", "not-a-uuid", "../../etc/passwd", "1" * 36]
+    for value in bad_headers:
+        headers = {"X-Owner-Id": value} if value is not None else {}
+        assert anonymous_client.post("/ask", json={"query": "q"}, headers=headers).status_code == 400
+        assert anonymous_client.get("/conversations", headers=headers).status_code == 400
+        assert anonymous_client.get("/conversations/1", headers=headers).status_code == 400
+    assert fake_search.calls == [] and fake_llm.calls == []  # no credit was spent
+
+
+def test_each_owner_only_sees_their_own_conversations():
+    reset()
+    a_before = client.get("/conversations").json()["conversations"]
+    assert other_client.get("/conversations").json()["conversations"] == []  # B starts empty
+
+    r = other_client.post("/ask", json={"query": "question asked by visitor B"})
+    assert r.status_code == 200, r.text
+    b_id = r.json()["conversation_id"]
+
+    b_list = other_client.get("/conversations").json()["conversations"]
+    assert [c["id"] for c in b_list] == [b_id]
+    assert b_id not in [c["id"] for c in client.get("/conversations").json()["conversations"]]
+    assert len(client.get("/conversations").json()["conversations"]) == len(a_before)  # A unchanged
+
+    assert other_client.get(f"/conversations/{b_id}").status_code == 200
+    assert client.get(f"/conversations/{b_id}").status_code == 404  # A cannot open B's conversation
+    a_id = a_before[0]["id"]
+    assert client.get(f"/conversations/{a_id}").status_code == 200
+    assert other_client.get(f"/conversations/{a_id}").status_code == 404  # B cannot open A's
+
+
+def test_cannot_append_to_someone_elses_conversation_and_no_credit_is_spent():
+    reset()
+    b_id = other_client.get("/conversations").json()["conversations"][0]["id"]
+    before = len(other_client.get(f"/conversations/{b_id}").json()["messages"])
+
+    r = client.post("/ask", json={"query": "intruder question", "conversation_id": b_id})
+    assert r.status_code == 404
+    assert fake_search.calls == [] and fake_llm.calls == []  # rejected before Tavily and Groq
+    assert len(other_client.get(f"/conversations/{b_id}").json()["messages"]) == before
+
+
+def test_unknown_conversation_id_is_404_and_does_not_search():
+    reset()
+    assert client.get("/conversations/999999").status_code == 404
+    r = client.post("/ask", json={"query": "orphan", "conversation_id": 999999})
+    assert r.status_code == 404
+    assert fake_search.calls == [] and fake_llm.calls == []
+
+
+def test_search_endpoint_does_not_need_an_owner():
+    reset()
+    r = anonymous_client.post("/search", json={"query": "plain search"})
+    assert r.status_code == 200
+
+
+def test_legacy_shared_database_is_wiped_and_migrated_once():
+    import sqlite3
+
+    legacy = tempfile.NamedTemporaryFile(suffix=".db", delete=False)
+    legacy.close()
+    conn = sqlite3.connect(legacy.name)
+    conn.execute("CREATE TABLE conversations (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, created_at TEXT NOT NULL)")
+    conn.execute("CREATE TABLE messages (id INTEGER PRIMARY KEY AUTOINCREMENT, conversation_id INTEGER NOT NULL, role TEXT NOT NULL, content TEXT NOT NULL, sources TEXT, created_at TEXT NOT NULL)")
+    conn.execute("INSERT INTO conversations (title, created_at) VALUES ('old shared chat', 'x')")
+    conn.execute("INSERT INTO messages (conversation_id, role, content, created_at) VALUES (1, 'user', 'old', 'x')")
+    conn.commit()
+    conn.close()
+
+    saved = db.DB_PATH
+    db.DB_PATH = legacy.name
+    try:
+        db.init_db()  # migration: legacy shared history is deleted
+        conn = db.get_connection()
+        columns = [row["name"] for row in conn.execute("PRAGMA table_info(conversations)")]
+        assert "owner_id" in columns
+        assert conn.execute("SELECT COUNT(*) FROM conversations").fetchone()[0] == 0
+        assert conn.execute("SELECT COUNT(*) FROM messages").fetchone()[0] == 0
+        conn.close()
+
+        # After migration, data is kept: a second init_db() must not delete anything.
+        new_id = db.create_conversation("kept", OWNER_A)
+        db.add_message(new_id, "user", "hello")
+        db.init_db()
+        assert db.get_conversation_messages(new_id, OWNER_A)[0]["content"] == "hello"
+        assert db.get_conversation_messages(new_id, OWNER_B) is None
+    finally:
+        db.DB_PATH = saved
+        os.unlink(legacy.name)
+
+
 if __name__ == "__main__":
     # Explicit order: the persistence and follow-up tests depend on earlier state.
     order = [
@@ -509,6 +608,12 @@ if __name__ == "__main__":
         "test_rate_limited_ask_returns_429_and_never_reaches_tavily",
         "test_client_ip_is_read_from_the_right_of_x_forwarded_for",
         "test_redis_down_fails_closed_by_default_and_open_when_configured",
+        "test_missing_or_malformed_owner_header_is_rejected_before_any_search",
+        "test_each_owner_only_sees_their_own_conversations",
+        "test_cannot_append_to_someone_elses_conversation_and_no_credit_is_spent",
+        "test_unknown_conversation_id_is_404_and_does_not_search",
+        "test_search_endpoint_does_not_need_an_owner",
+        "test_legacy_shared_database_is_wiped_and_migrated_once",
     ]
     failed = 0
     for name in order:

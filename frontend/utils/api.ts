@@ -24,10 +24,36 @@ export type AskPayload = {
 
 export type ApiErrorKind =
   | "rate_limited"
+  | "not_found"
   | "unavailable"
   | "upstream"
   | "network"
   | "unknown";
+
+// Anonymous owner of this browser's conversation history. It is a random UUID
+// created on the first visit and kept in localStorage; the backend uses it to
+// return only this browser's conversations. Treat it like a password: it is
+// never shown in the UI. If localStorage is unavailable (some private modes),
+// the id lives in memory and the history is lost when the tab closes.
+const OWNER_ID_KEY = "search-engine-owner-id";
+let memoryOwnerId: string | null = null;
+
+export function getOwnerId(): string {
+  try {
+    const stored = window.localStorage.getItem(OWNER_ID_KEY);
+    if (stored) return stored;
+    const created = crypto.randomUUID();
+    window.localStorage.setItem(OWNER_ID_KEY, created);
+    return created;
+  } catch {
+    if (!memoryOwnerId) memoryOwnerId = crypto.randomUUID();
+    return memoryOwnerId;
+  }
+}
+
+export function ownerHeaders(): Record<string, string> {
+  return { "X-Owner-Id": getOwnerId() };
+}
 
 export class ApiError extends Error {
   constructor(
@@ -44,6 +70,8 @@ export class ApiError extends Error {
 //   429 -> detail = { code, limit, retry_after, message }   (object)
 //   503 -> detail = { code, message }                        (object)
 //   502 -> detail = "text"                                   (string)
+//   404 -> detail = "text"  (conversation missing or not yours)
+//   400 -> detail = "text"  (missing or invalid X-Owner-Id)
 //   422 -> detail = [ ... ]                                  (list, FastAPI validation)
 // Reading detail as a string unconditionally would show "[object Object]".
 export async function askQuestion(payload: AskPayload): Promise<AskResponse> {
@@ -51,7 +79,7 @@ export async function askQuestion(payload: AskPayload): Promise<AskResponse> {
   try {
     res = await fetch(`${API_URL}/ask`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", ...ownerHeaders() },
       body: JSON.stringify(payload),
     });
   } catch {
@@ -87,6 +115,12 @@ export async function askQuestion(payload: AskPayload): Promise<AskResponse> {
       typeof detail === "string"
         ? detail
         : "The search or the model failed. Please try again.",
+    );
+  }
+  if (res.status === 404) {
+    throw new ApiError(
+      "not_found",
+      "This conversation is no longer on the server (it may have been reset). Your next question will start a new conversation.",
     );
   }
   throw new ApiError(

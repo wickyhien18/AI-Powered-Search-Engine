@@ -56,7 +56,7 @@ The interface uses a "newsroom wire" theme: a sidebar with example questions and
 - Relevance filtering: results below a score cutoff (0.20) are dropped before they reach the LLM; if nothing survives, the API says so instead of guessing
 - Cleaner sources: Wikipedia reference-list lines are stripped from snippets so the model does not read article dates as event dates
 - Rate limiting: per-IP and global daily limits in Redis protect the 1,000-credit free search quota
-- Conversation persistence: conversations are stored in SQLite and reopen instantly without re-running any AI call (see [Privacy](#privacy))
+- Conversation persistence: conversations are stored in SQLite and reopen instantly without re-running any AI call; each browser sees only its own history (see [Privacy](#privacy))
 - Offline test suite: search provider, LLM and Redis are faked, so tests run in seconds and cost nothing
 
 ## Tech Stack
@@ -165,7 +165,7 @@ NEXT_PUBLIC_API_URL=http://localhost:8000
 **1. Run the backend API:**
 
 ```bash
-uvicorn main:app --reload --port 8000
+uvicorn backend.main:app --reload --port 8000
 # API at http://localhost:8000, interactive docs at /docs
 ```
 
@@ -181,12 +181,12 @@ npm run dev
 
 | Endpoint                                        | What it does                                                                                                                                                                                                                                     |
 | ----------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `POST /ask`                                     | Full pipeline above. Body: `query`, `top_k` (1-10, default 5), `history` (list of `{role, content}`), `conversation_id` (optional). Returns `query`, `search_query`, `answer`, `sources` (`title`, `url`, `snippet`, `score`), `conversation_id` |
-| `POST /search`                                  | Web search only, no LLM (useful to inspect what the search provider returns)                                                                                                                                                                     |
-| `GET /conversations`, `GET /conversations/{id}` | Sidebar list and stored messages (database read only, not rate limited)                                                                                                                                                                          |
+| `POST /ask`                                     | Full pipeline above. Requires the `X-Owner-Id` header (a random UUID, see [Privacy](#privacy)). Body: `query`, `top_k` (1-10, default 5), `history` (list of `{role, content}`), `conversation_id` (optional). Returns `query`, `search_query`, `answer`, `sources` (`title`, `url`, `snippet`, `score`), `conversation_id` |
+| `POST /search`                                  | Web search only, no LLM, no owner header needed (useful to inspect what the search provider returns)                                                                                                                                                                     |
+| `GET /conversations`, `GET /conversations/{id}` | The caller's own sidebar list and stored messages, selected by the `X-Owner-Id` header (database read only, not rate limited). Someone else's or a missing conversation returns `404`                                                                                                                                                                          |
 | `GET /health`                                   | Liveness check                                                                                                                                                                                                                                   |
 
-Errors: `429` `{code: "rate_limited", limit, retry_after, message}` with a `Retry-After` header; `503` `{code: "rate_limiter_unavailable", message}`; `502` (detail is a string) when the search provider fails or the model returns an empty answer.
+Errors: `429` `{code: "rate_limited", limit, retry_after, message}` with a `Retry-After` header; `503` `{code: "rate_limiter_unavailable", message}`; `502` (detail is a string) when the search provider fails or the model returns an empty answer; `404` when `conversation_id` does not exist or belongs to another owner (checked before any search or LLM call, so it costs no credits); `400` when `X-Owner-Id` is missing or is not a valid UUID.
 
 ## Project Structure
 
@@ -252,11 +252,11 @@ Aggregate scores were tied, but per-query results were not: hybrid retrieval sco
 ## Testing
 
 ```bash
-python test_backend.py    # offline test suite: no API keys, no credits
-python evaluate.py        # v1 retrieval evaluation (needs Qdrant and the extra v1 packages below)
+python backend/test_backend.py    # offline test suite: no API keys, no credits
+python backend/evaluate.py        # v1 retrieval evaluation (needs Qdrant and the extra v1 packages below)
 ```
 
-The offline suite fakes Tavily, Groq and Redis (`fakeredis`, which runs the real Lua script), and covers query rewriting, source numbering, persistence, error handling, CORS, the Tavily adapter (score filter, reference-line stripping), and the rate limiter (per-minute window, global cap, rejected requests costing no quota, client-IP parsing, fail-closed behaviour).
+The tests need `fakeredis[lua]` and `httpx` (`pip install "fakeredis[lua]" httpx` if they are not already installed). The offline suite fakes Tavily, Groq and Redis (`fakeredis`, which runs the real Lua script), and covers query rewriting, source numbering, persistence, conversation ownership (one visitor cannot list, open or append to another's conversations), error handling, CORS, the Tavily adapter (score filter, reference-line stripping), and the rate limiter (per-minute window, global cap, rejected requests costing no quota, client-IP parsing, fail-closed behaviour).
 
 The v1 scripts (`backend/ingest.py`, `backend/evaluate.py`, `backend/label_helper.py`) need packages that are not in `backend/requirements.txt`: `langchain-community`, `langchain-qdrant`, `langchain-text-splitters`, `langchain-ollama`, `qdrant-client`, `fastembed` and `pandas`.
 
@@ -264,14 +264,14 @@ The v1 scripts (`backend/ingest.py`, `backend/evaluate.py`, `backend/label_helpe
 
 Deployed on free tiers:
 
-1. **Backend (Render):** free web service; start command `uvicorn main:app --host 0.0.0.0 --port $PORT`. Set `TAVILY_API_KEY`, `GROQ_API_KEY`, `REDIS_URL` and `CORS_ORIGINS` (the exact Vercel production origin, without a trailing slash). Set `RATE_LIMIT_DEBUG=true` once to measure `TRUSTED_PROXY_HOPS`, then turn it off.
+1. **Backend (Render):** free web service; start command `uvicorn backend.main:app --host 0.0.0.0 --port $PORT`. Set `TAVILY_API_KEY`, `GROQ_API_KEY`, `REDIS_URL` and `CORS_ORIGINS` (the exact Vercel production origin, without a trailing slash). Set `RATE_LIMIT_DEBUG=true` once to measure `TRUSTED_PROXY_HOPS`, then turn it off.
 2. **Redis (Upstash):** a free Redis database; copy its `rediss://` URL into `REDIS_URL`.
 3. **Frontend (Vercel):** free tier; set `NEXT_PUBLIC_API_URL` to the Render backend URL and **redeploy** (the value is baked in at build time).
 4. An external uptime monitor pings the backend periodically to reduce free-tier cold starts.
 
 ## Privacy
 
-The demo stores conversations in one shared SQLite database. The sidebar lists every conversation from every visitor, and any conversation can be opened by its id. Do not enter personal or sensitive information. SQLite lives on Render's free-tier filesystem, so conversations can disappear after a restart or redeploy.
+There are no accounts. On the first visit the browser generates a random UUID, keeps it in `localStorage` and sends it as the `X-Owner-Id` header; the backend stores it with each conversation and only ever lists, opens or appends to conversations that carry the same id. The id works like a password for that browser's history, so the backend accepts only well-formed random UUIDs. One browser is one history: clearing site data, using a private window, another browser or another device starts an empty history, and the old one cannot be recovered. Your questions still go to the search and LLM providers, so do not enter personal or sensitive information. SQLite lives on Render's free-tier filesystem, so conversations can also disappear after a restart or redeploy. A database from before this change (one history shared by everybody) is deleted once on the first startup.
 
 ## Known Limitations
 
@@ -282,6 +282,7 @@ The demo stores conversations in one shared SQLite database. The sidebar lists e
 - Search snippets vary with the query wording, so the same page can yield different excerpts.
 - The model is a reasoning model: if its token budget runs out it can return an empty answer, which the API reports as `502` instead of storing it.
 - Groq errors (rate limit, timeout) are not caught yet and surface as a generic server error.
+- History belongs to a browser, not to a person, and anyone who obtains the id stored in a browser's `localStorage` can read that history.
 - If the Redis quota runs out, the API fails closed and returns `503` to everyone.
 
 ## Troubleshooting
@@ -356,7 +357,7 @@ Happens when writing to a remote Qdrant Cloud cluster (vs. localhost): the defau
 1. Fork the repository
 2. Create a branch: `git checkout -b feature/your-feature`
 3. Commit using [Conventional Commits](https://www.conventionalcommits.org/) (e.g. `feat: add streaming responses`)
-4. Make sure `python test_backend.py` passes, then push and open a Pull Request describing the change and why
+4. Make sure `python backend/test_backend.py` passes, then push and open a Pull Request describing the change and why
 
 ## References
 

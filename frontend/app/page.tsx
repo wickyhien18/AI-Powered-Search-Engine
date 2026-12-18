@@ -3,7 +3,7 @@
 import { useState, useRef, useEffect, FormEvent } from "react";
 import ReactMarkdown from "react-markdown";
 import { API_URL } from "../config/env";
-import { ApiError, askQuestion, type Source } from "../utils/api";
+import { ApiError, askQuestion, ownerHeaders, type Source } from "../utils/api";
 import { hostname, isHttpUrl, linkCitations } from "../utils/citations";
 
 interface ChatTurn {
@@ -79,9 +79,9 @@ export default function Page() {
 
   // Load the sidebar conversation list once, when the page first mounts.
   useEffect(() => {
-    fetch(`${API_URL}/conversations`)
+    fetch(`${API_URL}/conversations`, { headers: ownerHeaders() })
       .then((res) => res.json())
-      .then((data) => setConversations(data.conversations))
+      .then((data) => setConversations(data.conversations ?? []))
       .catch(() => {
         // Silently ignore — sidebar list is a nice-to-have, not core functionality
       });
@@ -99,7 +99,14 @@ export default function Page() {
     setError(null);
     setLoading(true);
     try {
-      const response = await fetch(`${API_URL}/conversations/${id}`);
+      const response = await fetch(`${API_URL}/conversations/${id}`, {
+        headers: ownerHeaders(),
+      });
+      if (response.status === 404) {
+        // Removed from the server (for example after a restart): drop it from the sidebar.
+        setConversations((list) => list.filter((c) => c.id !== id));
+        throw new Error("This conversation is no longer available.");
+      }
       if (!response.ok)
         throw new Error(`Server responded with status ${response.status}`);
       const data: { messages: ChatTurn[] } = await response.json();
@@ -140,9 +147,9 @@ export default function Page() {
       // refresh the sidebar list so the new conversation shows up right away.
       if (conversationId === null) {
         setConversationId(data.conversation_id);
-        fetch(`${API_URL}/conversations`)
+        fetch(`${API_URL}/conversations`, { headers: ownerHeaders() })
           .then((res) => res.json())
-          .then((d) => setConversations(d.conversations))
+          .then((d) => setConversations(d.conversations ?? []))
           .catch(() => {});
       }
     } catch (err) {
@@ -153,6 +160,10 @@ export default function Page() {
       setQuery(text);
       if (err instanceof ApiError) {
         setError(err.message);
+        if (err.kind === "not_found") {
+          // The server no longer has this conversation: the retry starts a new one.
+          setConversationId(null);
+        }
         if (
           err.kind === "rate_limited" &&
           err.limit === "ip_minute" &&
