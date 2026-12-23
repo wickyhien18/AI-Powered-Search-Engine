@@ -39,7 +39,27 @@ app.add_middleware(
 # REASONING model, so internal "thinking" tokens and the final answer share
 # the same budget. Too low a limit exhausts it mid-thought and returns an
 # EMPTY answer (a real failure mode hit earlier in this project).
-llm = ChatGroq(model=LLM_MODEL, api_key=GROQ_API_KEY, temperature=0.2, max_tokens=2048)
+# reasoning_effort="low": at the default effort the model was observed spending
+# 2007 of 2048 tokens on reasoning, which cut the answer off. Less reasoning also
+# uses fewer tokens against the per-minute limit of the Groq free tier.
+REASONING_EFFORT = "low"
+
+llm = ChatGroq(
+    model=LLM_MODEL,
+    api_key=GROQ_API_KEY,
+    temperature=0.2,
+    max_tokens=2048,
+    reasoning_effort=REASONING_EFFORT,
+)
+
+
+class TruncatedAnswerError(Exception):
+    """The model hit max_tokens, so the answer is cut off (or empty)."""
+
+
+def hit_token_limit(response) -> bool:
+    metadata = getattr(response, "response_metadata", None) or {}
+    return metadata.get("finish_reason") == "length"
 
 
 # One past turn of the conversation. "user" is an earlier question,
@@ -139,6 +159,9 @@ Follow-up question: {query}
 Standalone query:"""
 
     response = llm.invoke(rewrite_prompt)
+    if hit_token_limit(response):
+        # A cut-off query would search for something the user did not ask.
+        return query
     rewritten = response.content.strip()
     # A reasoning model can return an empty string when it runs out of token
     # budget. Searching for "" would fail, so fall back to the original text.
@@ -204,6 +227,9 @@ Answer (with [n] citations after each claim):"""
     messages.append(HumanMessage(content=current_turn_prompt))
 
     response = llm.invoke(messages)
+    if hit_token_limit(response):
+        # A truncated answer looks complete to the reader, so never return it.
+        raise TruncatedAnswerError("The model ran out of tokens before finishing the answer")
     return response.content
 
 
@@ -241,7 +267,10 @@ def ask(req: AskRequest, owner_id: str = Depends(get_owner_id)):
         raise HTTPException(status_code=502, detail=f"Web search failed: {e}")
 
     if sources:
-        answer = generate_answer(req.query, req.history, sources)
+        try:
+            answer = generate_answer(req.query, req.history, sources)
+        except TruncatedAnswerError as e:
+            raise HTTPException(status_code=502, detail=str(e))
         if not answer.strip():
             # An empty answer usually means the reasoning model ran out of
             # token budget. Fail loudly instead of storing an empty message.

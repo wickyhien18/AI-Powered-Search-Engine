@@ -49,9 +49,9 @@ NO_SOURCES_ANSWER = "I could not find any relevant web sources for this question
 # group: normal | ambiguous | follow_up. A follow-up is asked after the PRODUCTION
 # answer of the case named in "after", which becomes its conversation history.
 CASES = [
-    {"id": "n01", "group": "normal", "query": "why are musicians protesting"},
-    {"id": "n02", "group": "normal", "query": "when was the song Hind's Hall by Macklemore released"},
-    {"id": "n03", "group": "normal", "query": "why did Daniel Ek step down as Spotify CEO"},
+    {"id": "n01", "group": "normal", "query": "why did the Roman Empire fall"},
+    {"id": "n02", "group": "normal", "query": "when was the James Webb Space Telescope launched"},
+    {"id": "n03", "group": "normal", "query": "what caused the 2021 Suez Canal blockage"},
     {"id": "n04", "group": "normal", "query": "how does retrieval augmented generation reduce hallucinations"},
     {"id": "n05", "group": "normal", "query": "what is the difference between TCP and UDP"},
     {"id": "n06", "group": "normal", "query": "who won the 2025 Nobel Prize in Physics"},
@@ -59,14 +59,14 @@ CASES = [
     {"id": "n08", "group": "normal", "query": "how do mRNA vaccines work"},
     {"id": "n09", "group": "normal", "query": "minimum wage in Vietnam by region 2026"},
     {"id": "n10", "group": "normal", "query": "why is Canberra the capital of Australia"},
-    {"id": "a01", "group": "ambiguous", "query": "first"},
+    {"id": "a01", "group": "ambiguous", "query": "cell"},
     {"id": "a02", "group": "ambiguous", "query": "apple"},
     {"id": "a03", "group": "ambiguous", "query": "mercury"},
     {"id": "a04", "group": "ambiguous", "query": "java"},
     {"id": "a05", "group": "ambiguous", "query": "tell me more about it"},
-    {"id": "f01", "group": "follow_up", "after": "n01", "query": "tell me more about the Spotify protest"},
-    {"id": "f02", "group": "follow_up", "after": "n02", "query": "what was the reaction to it"},
-    {"id": "f03", "group": "follow_up", "after": "n03", "query": "who replaced him"},
+    {"id": "f01", "group": "follow_up", "after": "n01", "query": "what happened to the eastern half afterwards"},
+    {"id": "f02", "group": "follow_up", "after": "n02", "query": "how much did it cost"},
+    {"id": "f03", "group": "follow_up", "after": "n03", "query": "how long did it last"},
     {"id": "f04", "group": "follow_up", "after": "n05", "query": "which one is better for video streaming"},
     {"id": "f05", "group": "follow_up", "after": "n08", "query": "what are the side effects"},
 ]

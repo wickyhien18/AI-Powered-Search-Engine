@@ -582,6 +582,53 @@ def test_legacy_shared_database_is_wiped_and_migrated_once():
         os.unlink(legacy.name)
 
 
+
+class MetadataResponse(FakeResponse):
+    def __init__(self, content, finish_reason):
+        super().__init__(content)
+        self.response_metadata = {"finish_reason": finish_reason}
+
+
+class FinishReasonLLM:
+    """Fake model whose rewrite and answer calls report a chosen finish_reason."""
+
+    def __init__(self, rewrite=("standalone query", "stop"), answer=("Complete answer [1].", "stop")):
+        self.rewrite, self.answer = rewrite, answer
+
+    def invoke(self, payload):
+        return MetadataResponse(*(self.rewrite if isinstance(payload, str) else self.answer))
+
+
+def test_truncated_answer_is_502_and_is_not_saved():
+    reset()
+    before = len(client.get("/conversations").json()["conversations"])
+    saved = main.llm
+    try:
+        for content in ("This answer stops in the mid", ""):
+            main.llm = FinishReasonLLM(answer=(content, "length"))
+            r = client.post("/ask", json={"query": "a question"})
+            assert r.status_code == 502, r.text
+            assert "ran out of tokens" in r.json()["detail"]
+        main.llm = FinishReasonLLM()  # a normal finish still works
+        assert client.post("/ask", json={"query": "a question"}).status_code == 200
+    finally:
+        main.llm = saved
+    assert len(client.get("/conversations").json()["conversations"]) == before + 1
+
+
+def test_truncated_rewrite_falls_back_to_the_original_query():
+    reset()
+    saved = main.llm
+    try:
+        main.llm = FinishReasonLLM(rewrite=("half a quer", "length"))
+        history = [{"role": "user", "content": "q"}, {"role": "assistant", "content": "a"}]
+        r = client.post("/ask", json={"query": "who replaced him", "history": history})
+        assert r.status_code == 200, r.text
+        assert r.json()["search_query"] == "who replaced him"
+    finally:
+        main.llm = saved
+
+
 if __name__ == "__main__":
     # Explicit order: the persistence and follow-up tests depend on earlier state.
     order = [
@@ -614,6 +661,8 @@ if __name__ == "__main__":
         "test_unknown_conversation_id_is_404_and_does_not_search",
         "test_search_endpoint_does_not_need_an_owner",
         "test_legacy_shared_database_is_wiped_and_migrated_once",
+        "test_truncated_answer_is_502_and_is_not_saved",
+        "test_truncated_rewrite_falls_back_to_the_original_query",
     ]
     failed = 0
     for name in order:
