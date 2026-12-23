@@ -82,7 +82,8 @@ class FakeSearch:
 
 fake_llm = FakeLLM()
 fake_search = FakeSearch()
-main.llm = fake_llm
+main.llm = fake_llm  # answer model
+main.rewrite_llm = fake_llm  # rewriter model (same fake, so calls stay in order)
 main.web_search = fake_search
 
 
@@ -602,31 +603,47 @@ class FinishReasonLLM:
 def test_truncated_answer_is_502_and_is_not_saved():
     reset()
     before = len(client.get("/conversations").json()["conversations"])
-    saved = main.llm
+    saved, saved_rewrite = main.llm, main.rewrite_llm
     try:
         for content in ("This answer stops in the mid", ""):
-            main.llm = FinishReasonLLM(answer=(content, "length"))
+            main.llm = main.rewrite_llm = FinishReasonLLM(answer=(content, "length"))
             r = client.post("/ask", json={"query": "a question"})
             assert r.status_code == 502, r.text
             assert "ran out of tokens" in r.json()["detail"]
-        main.llm = FinishReasonLLM()  # a normal finish still works
+        main.llm = main.rewrite_llm = FinishReasonLLM()  # a normal finish still works
         assert client.post("/ask", json={"query": "a question"}).status_code == 200
     finally:
-        main.llm = saved
+        main.llm, main.rewrite_llm = saved, saved_rewrite
     assert len(client.get("/conversations").json()["conversations"]) == before + 1
 
 
 def test_truncated_rewrite_falls_back_to_the_original_query():
     reset()
-    saved = main.llm
+    saved, saved_rewrite = main.llm, main.rewrite_llm
     try:
-        main.llm = FinishReasonLLM(rewrite=("half a quer", "length"))
+        main.llm = main.rewrite_llm = FinishReasonLLM(rewrite=("half a quer", "length"))
         history = [{"role": "user", "content": "q"}, {"role": "assistant", "content": "a"}]
         r = client.post("/ask", json={"query": "who replaced him", "history": history})
         assert r.status_code == 200, r.text
         assert r.json()["search_query"] == "who replaced him"
     finally:
-        main.llm = saved
+        main.llm, main.rewrite_llm = saved, saved_rewrite
+
+
+
+def test_rewriter_and_answer_use_their_own_model():
+    reset()
+    saved, saved_rewrite = main.llm, main.rewrite_llm
+    try:
+        main.rewrite_llm = FinishReasonLLM(rewrite=("from the rewriter model", "stop"))
+        main.llm = FinishReasonLLM(answer=("From the answer model [1].", "stop"))
+        history = [{"role": "user", "content": "q"}, {"role": "assistant", "content": "a"}]
+        r = client.post("/ask", json={"query": "and then?", "history": history})
+        assert r.status_code == 200, r.text
+        assert r.json()["search_query"] == "from the rewriter model"
+        assert r.json()["answer"] == "From the answer model [1]."
+    finally:
+        main.llm, main.rewrite_llm = saved, saved_rewrite
 
 
 if __name__ == "__main__":
@@ -663,6 +680,7 @@ if __name__ == "__main__":
         "test_legacy_shared_database_is_wiped_and_migrated_once",
         "test_truncated_answer_is_502_and_is_not_saved",
         "test_truncated_rewrite_falls_back_to_the_original_query",
+        "test_rewriter_and_answer_use_their_own_model",
     ]
     failed = 0
     for name in order:

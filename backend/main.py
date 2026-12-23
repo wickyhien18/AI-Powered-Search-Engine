@@ -39,18 +39,23 @@ app.add_middleware(
 # REASONING model, so internal "thinking" tokens and the final answer share
 # the same budget. Too low a limit exhausts it mid-thought and returns an
 # EMPTY answer (a real failure mode hit earlier in this project).
-# reasoning_effort="low": at the default effort the model was observed spending
-# 2007 of 2048 tokens on reasoning, which cut the answer off. Less reasoning also
-# uses fewer tokens against the per-minute limit of the Groq free tier.
-REASONING_EFFORT = "low"
+# Two clients, because the two calls need different settings.
+#
+# Answer: reasoning_effort="low". At the default effort the model was observed
+# spending 2007 of 2048 tokens on reasoning, which cut the answer off.
+ANSWER_REASONING_EFFORT = "low"
 
 llm = ChatGroq(
     model=LLM_MODEL,
     api_key=GROQ_API_KEY,
     temperature=0.2,
     max_tokens=2048,
-    reasoning_effort=REASONING_EFFORT,
+    reasoning_effort=ANSWER_REASONING_EFFORT,
 )
+
+# Rewriter: default effort. With "low" it was observed adding facts that were not
+# in the conversation (a price taken from model memory) to the search query.
+rewrite_llm = ChatGroq(model=LLM_MODEL, api_key=GROQ_API_KEY, temperature=0.2, max_tokens=2048)
 
 
 class TruncatedAnswerError(Exception):
@@ -158,7 +163,7 @@ Follow-up question: {query}
 
 Standalone query:"""
 
-    response = llm.invoke(rewrite_prompt)
+    response = rewrite_llm.invoke(rewrite_prompt)
     if hit_token_limit(response):
         # A cut-off query would search for something the user did not ask.
         return query
